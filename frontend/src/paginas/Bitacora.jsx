@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { api, descargar, qs } from '../api';
 import { Aviso, Cargando, Paginador } from '../componentes/ui';
 import { fechaHora, texto } from '../util';
+import { useRecargaEnVivo } from '../tiempoReal';
+import { IndicadorVivo } from '../componentes/EnVivo';
 
 const resumen = (v) => (v && typeof v === 'object' ? Object.entries(v).map(([k, x]) => `${k}: ${typeof x === 'object' ? JSON.stringify(x) : x}`).join(', ') : '');
 
@@ -13,9 +15,12 @@ export default function Bitacora() {
   const [error, setError] = useState(null);
 
   useEffect(() => { api('/bitacora/acciones').then(setAcciones).catch(() => {}); }, []);
+  const [version, setVersion] = useState(0);
   useEffect(() => {
     api(`/bitacora${qs({ ...f, pagina, limite: 25 })}`).then(setR).catch(setError);
-  }, [f, pagina]);
+  }, [f, pagina, version]);
+  // Cada registro nuevo de la bitácora llega por el Change Stream: la primera página se actualiza sola
+  useRecargaEnVivo(() => setVersion((v) => v + 1), (ev) => ev.tipo === 'bitacora' && pagina === 1, 600);
   const set = (k) => (e) => { setPagina(1); setF({ ...f, [k]: e.target.value }); };
 
   return (
@@ -27,7 +32,7 @@ export default function Bitacora() {
           <button className="btn btn-sec" onClick={() => descargar(`/bitacora/exportar${qs({ ...f, formato: 'json' })}`, 'bitacora.json').catch(setError)}>Exportar JSON</button>
         </div>
       </header>
-      <p className="tenue">Registro de solo anexado: ninguna pantalla ni endpoint puede editar o borrar estos eventos. Las exportaciones también quedan registradas.</p>
+      <p className="tenue">Registro de solo anexado: ninguna pantalla ni endpoint puede editar o borrar estos eventos. Las exportaciones también quedan registradas. <span className="vivo-claro"><IndicadorVivo /></span></p>
       <div className="filtros">
         <select value={f.accion} onChange={set('accion')} aria-label="Acción"><option value="">Todas las acciones</option>{acciones.sort().map((a) => <option key={a} value={a}>{texto(a)}</option>)}</select>
         <select value={f.entidad} onChange={set('entidad')} aria-label="Entidad"><option value="">Toda entidad</option>{['usuario', 'ticket', 'membresia', 'articulo', 'reporte', 'bitacora', 'sistema'].map((x) => <option key={x} value={x}>{texto(x)}</option>)}</select>

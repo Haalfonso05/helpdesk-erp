@@ -1,0 +1,52 @@
+# Ejecutar sin Atlas, con MongoDB local en Docker:   docker compose up --build
+# Luego abrir http://localhost:4000   (API en /api y documentación en /api/docs)
+#
+# MongoDB corre como replica set de un solo nodo (rs0): es lo que exigen las
+# transacciones multidocumento y los Change Streams del tiempo real.
+# MongoDB queda publicado en el puerto 27018 del equipo (no 27017) para no chocar con un
+# MongoDB que ya esté instalado. Para entrar con mongosh desde el equipo:
+#   mongosh "mongodb://localhost:27018/helpdesk_erp?directConnection=true"
+
+services:
+  mongo:
+    image: mongo:7
+    # --quiet: sin el registro de cada conexión (el chequeo de salud entra cada 5 s)
+    command: ["--replSet", "rs0", "--bind_ip_all", "--quiet"]
+    ports:
+      - "27018:27017"
+    volumes:
+      - datos-mongo:/data/db
+    healthcheck:
+      # Inicia el replica set la primera vez y espera a que el nodo sea primario
+      test:
+        - CMD
+        - mongosh
+        - --quiet
+        - --eval
+        - "try { rs.status() } catch (e) { rs.initiate({ _id: 'rs0', members: [{ _id: 0, host: 'localhost:27017' }] }) }; if (!db.hello().isWritablePrimary) quit(1)"
+      interval: 5s
+      timeout: 10s
+      retries: 30
+      start_period: 10s
+
+  app:
+    build: .
+    depends_on:
+      mongo:
+        condition: service_healthy
+    ports:
+      - "4000:4000"
+    environment:
+      MONGO_URI: "mongodb://mongo:27017/?directConnection=true"
+      MONGO_DB: helpdesk_erp
+      JWT_SECRET: "${JWT_SECRET:-cambie-este-secreto-por-una-cadena-larga-y-aleatoria}"
+      JWT_EXPIRA: 8h
+      ADMIN_NOMBRE: Administrador General
+      ADMIN_CORREO: admin@helpdesk.local
+      ADMIN_PASSWORD: "Admin#Helpdesk2026"
+      ADMIN_DOCUMENTO: "1000000000"
+      FRONTEND_URL: http://localhost:4000
+      MOSTRAR_TOKENS_DEV: "true"
+
+volumes:
+  datos-mongo:

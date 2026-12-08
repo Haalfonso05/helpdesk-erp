@@ -1,4 +1,9 @@
+const dns = require('node:dns');
 const { MongoClient } = require('mongodb');
+
+// Algunas redes (routers caseros) no resuelven los registros SRV de "mongodb+srv://" y sale
+// "querySrv ENOTFOUND". Con MONGO_DNS=1.1.1.1,8.8.8.8 en el .env se usan otros servidores DNS.
+if (process.env.MONGO_DNS) dns.setServers(process.env.MONGO_DNS.split(',').map((s) => s.trim()).filter(Boolean));
 
 let client;
 let db;

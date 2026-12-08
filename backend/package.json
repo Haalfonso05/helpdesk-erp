@@ -11,7 +11,8 @@
     "seed": "node src/db/seed.js",
     "seed:demo": "node src/db/seed.js --demo",
     "test": "node --test --test-concurrency=1 test/*.test.js",
-    "seed:reset": "node src/db/seed.js --demo --reset"
+    "seed:reset": "node src/db/seed.js --demo --reset",
+    "seed:adjuntos": "node src/db/seed.js --adjuntos"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",

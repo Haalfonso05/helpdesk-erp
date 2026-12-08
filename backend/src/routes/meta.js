@@ -1,6 +1,7 @@
 // Catálogo público: el frontend arma el formulario dinámico con esto
 const { Router } = require('express');
 const C = require('../config/catalogo');
+const { TIPOS, MAX_BYTES, MAX_POR_TICKET } = require('../services/adjuntos');
 
 const router = Router();
 router.get('/', (_req, res) =>
@@ -18,6 +19,7 @@ router.get('/', (_req, res) =>
     estadosTicket: C.ESTADOS_TICKET,
     transiciones: C.TRANSICIONES,
     sla: C.SLA_HORAS,
+    adjuntos: { extensiones: Object.keys(TIPOS), maxBytes: MAX_BYTES, maxPorTicket: MAX_POR_TICKET },
   })
 );
 module.exports = router;

@@ -3,6 +3,8 @@ import { Link, useLocation, useParams } from 'react-router-dom';
 import { api } from '../api';
 import { useApp } from '../contexto';
 import { Aviso, Cargando, Campo, Estado, Prioridad, Sla, useDebounce } from '../componentes/ui';
+import Adjuntos from '../componentes/Adjuntos';
+import { useRecargaEnVivo } from '../tiempoReal';
 import { fecha, fechaHora, restante, texto } from '../util';
 
 const ACCION_ESTADO = {
@@ -56,7 +58,7 @@ export default function TicketDetalle() {
   const { meta, tiene, yo } = useApp();
   const [t, setT] = useState(null);
   const [error, setError] = useState(null);
-  const [ok, setOk] = useState(loc.state?.creado ? 'Ticket creado. Le avisaremos por correo cada vez que cambie.' : null);
+  const [ok, setOk] = useState(loc.state?.creado ? `Ticket creado${loc.state.adjuntos ? ` con ${loc.state.adjuntos} archivo(s) adjunto(s)` : ''}. Le avisaremos por correo cada vez que cambie.` : null);
   const [comentario, setComentario] = useState('');
   const [visibilidad, setVisibilidad] = useState('publico');
   const [nota, setNota] = useState('');
@@ -71,6 +73,8 @@ export default function TicketDetalle() {
 
   const cargar = useCallback(() => api(`/tickets/${id}`).then(setT).catch(setError), [id]);
   useEffect(() => { cargar(); }, [cargar]);
+  // Si otra persona cambia este ticket, se ve al instante (Change Streams → SSE)
+  useRecargaEnVivo(cargar, (ev) => ev.tipo === 'ticket' && ev.ticket?._id === id, 250);
   useEffect(() => {
     if (esAdmin) api('/usuarios?rol=soporte&estado=activo&limite=50').then((r) => setAgentes(r.datos)).catch(() => {});
   }, [esAdmin]);
@@ -125,6 +129,7 @@ export default function TicketDetalle() {
       </article>
 
       <BarraSla t={t} />
+      {loc.state?.fallos?.length > 0 && <div className="aviso aviso-alerta">El ticket se creó, pero no se pudieron subir: {loc.state.fallos.join(', ')}. Puede intentarlo de nuevo en «Archivos adjuntos».</div>}
       <Aviso error={error} ok={ok} onCerrar={() => { setError(null); setOk(null); }} />
       {error?.datos?.crear_enlazado && <Link className="btn" to={`/tickets/nuevo?origen=${t._id}`}>Crear ticket enlazado</Link>}
 
@@ -146,6 +151,8 @@ export default function TicketDetalle() {
             {t.articulo && <p>Solucionado con el artículo <Link to={`/conocimiento/${t.articulo._id}`}>{t.articulo.titulo}</Link></p>}
             {t.ticket_origen_id && <p><Link to={`/tickets/${t.ticket_origen_id}`}>Ver ticket anterior enlazado</Link></p>}
           </section>
+
+          <Adjuntos t={t} onCambio={cargar} onError={setError} onOk={setOk} />
 
           <section className="bloque">
             <h2>Conversación</h2>

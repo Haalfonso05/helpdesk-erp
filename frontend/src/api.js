@@ -1,5 +1,6 @@
 // Cliente HTTP: agrega el JWT y el contexto (modo auditoría) a cada petición
-const BASE = import.meta.env.VITE_API_URL || 'http://localhost:4000/api';
+// En producción (frontend compilado y servido por el mismo backend) basta con la ruta relativa
+export const BASE = import.meta.env.VITE_API_URL || (import.meta.env.PROD ? '/api' : 'http://localhost:4000/api');
 
 const leer = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
 const guardar = (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch { /* sin almacenamiento */ } };
@@ -49,6 +50,22 @@ export async function descargar(ruta, nombre) {
   a.download = nombre;
   a.click();
   URL.revokeObjectURL(url);
+}
+
+// Sube un archivo como binario crudo; el nombre viaja en un encabezado (el backend lo guarda en GridFS)
+export async function subirArchivo(ruta, archivo) {
+  const h = encabezados({ 'Content-Type': 'application/octet-stream', 'X-Nombre-Archivo': encodeURIComponent(archivo.name) });
+  const r = await fetch(`${BASE}${ruta}`, { method: 'POST', headers: h, body: archivo });
+  const datos = await r.json().catch(() => null);
+  if (!r.ok) throw new ErrorApi(r.status, datos || { error: `No se pudo subir ${archivo.name}` });
+  return datos;
+}
+
+// Trae un archivo protegido como Blob (para previsualizar imágenes con el token)
+export async function obtenerBlob(ruta) {
+  const r = await fetch(`${BASE}${ruta}`, { headers: encabezados() });
+  if (!r.ok) throw new ErrorApi(r.status, await r.json().catch(() => null));
+  return r.blob();
 }
 
 export const qs = (obj) => {

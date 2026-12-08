@@ -1,4 +1,5 @@
-const { Router } = require('express');
+const express = require('express');
+const { Router } = express;
 const { ObjectId } = require('mongodb');
 const { col } = require('../config/db');
 const C = require('../config/catalogo');
@@ -9,6 +10,7 @@ const { registrar } = require('../services/bitacora');
 const { encolar } = require('../services/notificaciones');
 const { calcularPrioridad, calcularSla, estadoSla, siguienteCodigo } = require('../services/tickets');
 const { MEMBRESIA_CON_SERVICIO } = require('../services/membresias');
+const adjuntos = require('../services/adjuntos');
 
 const router = Router();
 const DIA = 24 * 3600e3;
@@ -43,11 +45,13 @@ async function obtenerVisible(req, id) {
   return t;
 }
 
-// El cliente no ve los comentarios internos (RQF-26)
+// El cliente no ve los comentarios ni los adjuntos internos (RQF-26)
+const veInternos = (req) => esStaff(req) || tieneRol(req, 'auditor');
 function paraRespuesta(req, t) {
-  const r = { ...t, estado_sla: estadoSla(t) };
-  if (!esStaff(req) && !tieneRol(req, 'auditor')) {
+  const r = { ...t, estado_sla: estadoSla(t), adjuntos: t.adjuntos || [] };
+  if (!veInternos(req)) {
     r.comentarios = (t.comentarios || []).filter((c) => c.visibilidad === 'publico');
+    r.adjuntos = r.adjuntos.filter((a) => a.visibilidad === 'publico');
   }
   return r;
 }
@@ -82,7 +86,7 @@ router.get('/', requierePermiso('tickets:consultar'), asyncHandler(async (req, r
   const filtro = { $and: [f, await filtroVisibilidad(req)] };
   const resultado = await paginar(col('tickets'), filtro, {
     pagina, limite, orden,
-    proyeccion: { comentarios: 0, historial_estados: 0, 'detalle.log_api': 0 },
+    proyeccion: { comentarios: 0, historial_estados: 0, adjuntos: 0, 'detalle.log_api': 0 },
   });
   // Nombres de empresa y responsable para la tabla
   const clientes = await col('clientes').find({ _id: { $in: [...new Set(resultado.datos.map((t) => t.cliente_id))] } }, { projection: { razon_social: 1 } }).toArray();
@@ -362,6 +366,90 @@ router.post('/:id/calificar', requierePermiso('tickets:calificar'), asyncHandler
   const calificacion = { puntaje, fecha: new Date(), ...(req.body.comentario ? { comentario: String(req.body.comentario) } : {}) };
   await col('tickets').updateOne({ _id: t._id }, { $set: { calificacion } });
   res.json({ mensaje: '¡Gracias por calificar!', calificacion });
+}));
+
+// ─────────────────────── Adjuntos con GridFS (RQF-26) ───────────────────────
+
+/**
+ * El navegador manda el archivo tal cual (application/octet-stream) y el nombre en el encabezado
+ * "X-Nombre-Archivo". Así no hace falta una librería de multipart: express.raw deja el binario en
+ * req.body (Buffer) y el servicio lo guarda en GridFS.
+ */
+const recibirArchivo = express.raw({ type: () => true, limit: adjuntos.MAX_BYTES + 1024 });
+
+function nombreDesdeEncabezado(req) {
+  const crudo = req.headers['x-nombre-archivo'] || '';
+  try { return decodeURIComponent(crudo); } catch { return crudo; }
+}
+
+function buscarAdjunto(req, t, archivoId) {
+  const adj = (t.adjuntos || []).find((a) => String(a._id) === String(archivoId));
+  if (!adj || (adj.visibilidad === 'interno' && !veInternos(req))) throw new HttpError(404, 'Adjunto no encontrado');
+  return adj;
+}
+
+router.post('/:id/adjuntos', requierePermiso('tickets:comentar'), recibirArchivo, asyncHandler(async (req, res) => {
+  const visibilidad = req.query.visibilidad === 'interno' ? 'interno' : 'publico';
+  if (visibilidad === 'interno' && !esStaff(req)) throw new HttpError(403, 'Solo soporte y administración pueden subir adjuntos internos');
+  const t = await obtenerVisible(req, req.params.id);
+  if (t.estado === 'cerrado') throw new HttpError(409, 'El ticket está cerrado (solo lectura)');
+  if ((t.adjuntos || []).length >= adjuntos.MAX_POR_TICKET) throw new HttpError(409, `El ticket ya tiene el máximo de ${adjuntos.MAX_POR_TICKET} adjuntos`);
+
+  const adj = await adjuntos.guardar({ ticket: t, nombre: nombreDesdeEncabezado(req), buffer: req.body, usuario: req.usuario, visibilidad });
+  try {
+    // El $expr vuelve a revisar el máximo dentro del mismo updateOne (por si dos personas suben a la vez)
+    const r = await col('tickets').updateOne(
+      { _id: t._id, $expr: { $lt: [{ $size: { $ifNull: ['$adjuntos', []] } }, adjuntos.MAX_POR_TICKET] } },
+      { $push: { adjuntos: adj }, $set: { fecha_actualizacion: new Date() } }
+    );
+    if (!r.modifiedCount) throw new HttpError(409, `El ticket ya tiene el máximo de ${adjuntos.MAX_POR_TICKET} adjuntos`);
+  } catch (e) {
+    await adjuntos.eliminar(adj._id); // si no se pudo enlazar al ticket, no se deja el binario huérfano
+    throw e;
+  }
+
+  await registrar({ req, accion: 'subir_adjunto', entidad: 'ticket', documento_id: t._id, despues: { archivo: adj.nombre, tamano: adj.tamano, visibilidad, gridfs_id: adj._id } });
+  if (visibilidad === 'publico' && String(t.usuario_id) !== String(req.usuario._id)) {
+    await notificarCreador(t, 'ticket_adjunto', 'Se adjuntó un archivo a su ticket', adj.nombre);
+  }
+  res.status(201).json(adj);
+}));
+
+// Descarga: el binario sale de GridFS en streaming (no se carga entero en memoria)
+router.get('/:id/adjuntos/:archivoId', requierePermiso('tickets:consultar'), asyncHandler(async (req, res, next) => {
+  const t = await obtenerVisible(req, req.params.id);
+  const archivoId = aId(req.params.archivoId, 'archivoId');
+  const adj = buscarAdjunto(req, t, archivoId);
+  const enLinea = req.query.ver === '1' && adj.tipo.startsWith('image/');
+
+  const flujo = adjuntos.abrirDescarga(archivoId);
+  flujo.once('file', (archivo) => {
+    res.setHeader('Content-Type', adj.tipo);
+    res.setHeader('Content-Length', archivo.length);
+    res.setHeader('Content-Disposition', `${enLinea ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(adj.nombre)}`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, max-age=300');
+  });
+  flujo.once('error', (e) => {
+    if (res.headersSent) return res.destroy(e);
+    next(new HttpError(404, 'El archivo ya no está en GridFS'));
+  });
+  flujo.pipe(res);
+}));
+
+// Eliminar: quien lo subió (mientras el ticket no esté cerrado) o un administrador
+router.delete('/:id/adjuntos/:archivoId', requierePermiso('tickets:comentar'), asyncHandler(async (req, res) => {
+  const t = await obtenerVisible(req, req.params.id);
+  const archivoId = aId(req.params.archivoId, 'archivoId');
+  const adj = buscarAdjunto(req, t, archivoId);
+  const esAutor = String(adj.usuario_id) === String(req.usuario._id);
+  if (!esAutor && !tieneRol(req, 'administrador')) throw new HttpError(403, 'Solo quien subió el archivo o un administrador puede eliminarlo');
+  if (t.estado === 'cerrado') throw new HttpError(409, 'El ticket está cerrado (solo lectura)');
+
+  await col('tickets').updateOne({ _id: t._id }, { $pull: { adjuntos: { _id: archivoId } }, $set: { fecha_actualizacion: new Date() } });
+  await adjuntos.eliminar(archivoId);
+  await registrar({ req, accion: 'eliminar_adjunto', entidad: 'ticket', documento_id: t._id, antes: { archivo: adj.nombre, tamano: adj.tamano, gridfs_id: archivoId } });
+  res.json({ mensaje: 'Adjunto eliminado' });
 }));
 
 module.exports = router;

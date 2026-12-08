@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { api, sesion } from './api';
+import { conectar, desconectar, useEventos } from './tiempoReal';
 
 const Ctx = createContext(null);
 
@@ -42,6 +43,17 @@ export function ProveedorApp({ children }) {
     setContextoEstado(c);
     await recargar();
   };
+
+  // Conexión en vivo: se abre al iniciar sesión y se rehace al cambiar de contexto (auditoría)
+  const uid = yo?.usuario?._id;
+  useEffect(() => {
+    if (uid) conectar();
+    else desconectar();
+    return () => desconectar();
+  }, [uid, contexto]);
+
+  // Si cambia la membresía de la empresa (p. ej. un pago fallido la suspende), se recargan los datos del usuario
+  useEventos((ev) => { if (ev.tipo === 'membresia') recargar(); });
 
   const roles = yo?.roles_efectivos || [];
   const tiene = (...r) => r.some((x) => roles.includes(x));

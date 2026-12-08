@@ -11,13 +11,13 @@ const { registrar } = require('../services/bitacora');
 
 const router = Router();
 
-const COLECCIONES = ['usuarios', 'clientes', 'pagos', 'tickets', 'articulos', 'bitacora', 'notificaciones', 'tokens'];
+const COLECCIONES = ['usuarios', 'clientes', 'pagos', 'tickets', 'articulos', 'bitacora', 'notificaciones', 'tokens', 'adjuntos.files', 'adjuntos.chunks'];
 
 router.get('/indices', requierePermiso('indices:configurar'), asyncHandler(async (_req, res) => {
   const r = {};
   for (const c of COLECCIONES) {
     const [indices, stats] = await Promise.all([
-      col(c).indexes(),
+      col(c).indexes().catch(() => []), // adjuntos.chunks no existe hasta el primer archivo
       col(c).aggregate([{ $indexStats: {} }]).toArray().catch(() => []),
     ]);
     r[c] = indices.map((i) => ({

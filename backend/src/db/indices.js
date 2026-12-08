@@ -44,6 +44,9 @@ module.exports = {
     { key: { accion: 1, fecha: -1 }, name: 'accion_fecha' },
   ],
   notificaciones: [{ key: { estado: 1, fecha_creacion: 1 }, name: 'cola_envio' }],
+  // GridFS ya crea { filename, uploadDate } en .files y { files_id, n } (único) en .chunks;
+  // este índice permite listar los archivos de un ticket directamente en mongosh
+  'adjuntos.files': [{ key: { 'metadata.ticket_id': 1 }, name: 'ticket' }],
   tokens: [
     { key: { token_hash: 1 }, name: 'token' },
     // TTL: MongoDB borra solo los tokens vencidos

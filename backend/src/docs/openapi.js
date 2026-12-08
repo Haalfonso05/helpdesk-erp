@@ -38,7 +38,7 @@ module.exports = {
   openapi: '3.0.3',
   info: {
     title: 'API Mesa de Ayuda ERP/POS',
-    version: '1.0.0',
+    version: '2.0.0',
     description: [
       'Sistema Inteligente de Soporte y Éxito del Cliente — MongoDB + Express.',
       '',
@@ -55,6 +55,7 @@ module.exports = {
     { name: 'Reportes', description: 'Framework de Agregación' },
     { name: 'Bitácora', description: 'Auditoría de solo anexado' },
     { name: 'Admin', description: 'Índices, explain y tareas programadas' },
+    { name: 'Tiempo real', description: 'Change Streams de MongoDB enviados al navegador' },
     { name: 'Meta', description: 'Catálogo de módulos para el formulario dinámico' },
   ],
   components: {
@@ -107,6 +108,18 @@ module.exports = {
     '/tickets/{id}/escalar': { post: op('Tickets', 'Escalar al administrador (motivo obligatorio)', { parameters: [id()], ...cuerpo({ motivo: { type: 'string' } }, ['motivo']) }) },
     '/tickets/{id}/comentarios': { post: op('Tickets', 'Agregar comentario público o interno', { parameters: [id()], ...cuerpo({ texto: { type: 'string' }, visibilidad: { type: 'string', enum: ['publico', 'interno'] } }, ['texto']) }) },
     '/tickets/{id}/articulo': { put: op('Tickets', 'Vincular el artículo que solucionó el ticket', { parameters: [id()], ...cuerpo({ articulo_id: { type: 'string' } }, ['articulo_id']) }) },
+    '/tickets/{id}/adjuntos': {
+      post: op('Tickets', 'Subir un adjunto (se guarda en GridFS)', {
+        description: 'Envíe el archivo como binario crudo (Content-Type: application/octet-stream) y su nombre en el encabezado X-Nombre-Archivo (codificado con encodeURIComponent). Máximo 5 MB y 10 archivos por ticket. Tipos: png, jpg, gif, webp, pdf, txt, log, csv, json, xml, zip, xlsx, docx.',
+        parameters: [id(), { name: 'X-Nombre-Archivo', in: 'header', required: true, schema: { type: 'string', example: 'captura-error.png' } }, q('visibilidad', 'publico (por defecto) | interno (solo soporte y administración)')],
+        requestBody: { required: true, content: { 'application/octet-stream': { schema: { type: 'string', format: 'binary' } } } },
+        responses: { 201: ok('Adjunto creado'), 413: { description: 'Archivo demasiado grande' }, 415: { description: 'Tipo de archivo no permitido' }, ...errores },
+      }),
+    },
+    '/tickets/{id}/adjuntos/{archivoId}': {
+      get: op('Tickets', 'Descargar un adjunto desde GridFS (streaming)', { parameters: [id(), id('archivoId', 'ObjectId del archivo en adjuntos.files'), q('ver', '1 = mostrar en línea (solo imágenes)')], responses: { 200: { description: 'El archivo', content: { 'application/octet-stream': { schema: { type: 'string', format: 'binary' } } } }, ...errores } }),
+      delete: op('Tickets', 'Eliminar un adjunto (quien lo subió o un administrador)', { parameters: [id(), id('archivoId', 'ObjectId del archivo en adjuntos.files')] }),
+    },
     '/tickets/{id}/calificar': { post: op('Tickets', 'Calificar la atención (1 a 5)', { parameters: [id()], ...cuerpo({ puntaje: { type: 'integer', minimum: 1, maximum: 5 }, comentario: { type: 'string' } }, ['puntaje']) }) },
 
     '/articulos': {
@@ -157,6 +170,13 @@ module.exports = {
     '/bitacora': { get: op('Bitácora', 'Consultar la bitácora', { parameters: [q('accion', 'Acción(es)'), q('entidad', 'Entidad'), q('correo', 'Correo del usuario'), q('resultado', 'exito | fallo'), q('desde', 'AAAA-MM-DD'), q('hasta', 'AAAA-MM-DD'), ...pag] }) },
     '/bitacora/acciones': { get: op('Bitácora', 'Tipos de acción registrados') },
     '/bitacora/exportar': { get: op('Bitácora', 'Exportar CSV/JSON (queda auditado)', { parameters: [q('formato', 'csv | json')] }) },
+
+    '/eventos': {
+      get: op('Tiempo real', 'Flujo de eventos en vivo (Server-Sent Events alimentado por Change Streams)', {
+        description: 'Mantiene la conexión abierta y envía un evento cada vez que cambia un ticket que el usuario puede ver (o, para administración y auditoría, cada nuevo registro de la bitácora). Requiere MongoDB como replica set. Swagger no muestra bien los flujos: pruébelo con `curl -N -H "Authorization: Bearer <token>" http://localhost:4000/api/eventos`.',
+        responses: { 200: { description: 'text/event-stream', content: { 'text/event-stream': { schema: { type: 'string' } } } }, 401: errores[401] },
+      }),
+    },
 
     '/admin/indices': { get: op('Admin', 'Índices de cada colección y cuántas veces se han usado') },
     '/admin/explain': { get: op('Admin', 'Consultas de ejemplo disponibles para explain') },

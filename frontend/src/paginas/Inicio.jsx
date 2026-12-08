@@ -1,9 +1,16 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../api';
 import { useApp } from '../contexto';
-import { Barras, Cargando, Estado, Membresia, Prioridad, Sla } from '../componentes/ui';
+import { Cargando, Estado, Membresia, Prioridad, Sla } from '../componentes/ui';
+import { BarraSegmentada, BarrasH, Columnas } from '../componentes/graficas';
 import { fecha, haceCuanto, texto } from '../util';
+import { useRecargaEnVivo } from '../tiempoReal';
+
+const MESES = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
+const MESES_LARGO = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+const mesCorto = (am) => { const [a, m] = am.split('-'); return `${MESES[Number(m) - 1]} ${a.slice(2)}`; };
+const mesLargo = (am) => { const [a, m] = am.split('-'); return `${MESES_LARGO[Number(m) - 1]} de ${a}`; };
 
 function Cifra({ valor, etiqueta, tono }) {
   return <div className={`cifra ${tono ? `cifra-${tono}` : ''}`}><strong>{valor}</strong><span>{etiqueta}</span></div>;
@@ -16,10 +23,12 @@ export default function Inicio() {
   const global = tiene('administrador', 'auditor');
   const staff = tiene('soporte', 'administrador', 'auditor');
 
-  useEffect(() => {
+  const cargar = useCallback(() => {
     api('/tickets?limite=6&orden=-fecha_actualizacion').then((r) => setRecientes(r.datos)).catch(() => setRecientes([]));
     if (staff) api('/reportes/tablero').then((r) => setTablero(r.datos[0])).catch(() => {});
   }, [staff]);
+  useEffect(() => { cargar(); }, [cargar]);
+  useRecargaEnVivo(cargar, (ev) => ev.tipo === 'ticket' && !ev.silencioso, 1200);
 
   const u = yo.usuario;
   const cliente = yo.cliente;
@@ -47,14 +56,26 @@ export default function Inicio() {
             <Cifra valor={cuenta(tablero.porEstado, 'escalado')} etiqueta="escalados" tono="peligro" />
             <Cifra valor={tablero.calificacion[0] ? tablero.calificacion[0].promedio.toFixed(1) : '—'} etiqueta="calificación promedio" />
           </div>
-          <div className="dos-col">
+          <div className="rejilla-inicio">
             <div>
-              <h3>Por estado</h3>
-              <Barras filas={tablero.porEstado.map((e) => ({ ...e, nombre: texto(e._id) }))} etiqueta="nombre" valor="total" />
+              <h3>Tickets por estado</h3>
+              <BarrasH
+                decimales={0}
+                filas={meta.estadosTicket.filter((e) => cuenta(tablero.porEstado, e)).map((e) => ({ etiqueta: texto(e), valor: cuenta(tablero.porEstado, e) }))}
+              />
             </div>
             <div>
-              <h3>Creados por mes</h3>
-              <Barras filas={tablero.porMes} etiqueta="_id" valor="total" />
+              <h3>Tickets creados por mes</h3>
+              <Columnas titulo="Tickets creados por mes" filas={tablero.porMes.map((m) => ({ etiqueta: mesCorto(m._id), titulo: mesLargo(m._id), valor: m.total }))} />
+            </div>
+            <div className="pila-chica">
+              <h3>Prioridad</h3>
+              <BarraSegmentada partes={['baja', 'media', 'alta', 'critica'].map((p, i) => ({ nombre: texto(p), valor: cuenta(tablero.porPrioridad, p), clase: `ord-${i + 1}` }))} />
+              <h3>Tipo de reporte</h3>
+              <BarraSegmentada partes={[
+                { nombre: 'Problemas', valor: cuenta(tablero.porTipo, 'problematica'), clase: 'serie-1' },
+                { nombre: 'Sugerencias', valor: cuenta(tablero.porTipo, 'acierto'), clase: 'serie-2' },
+              ]} />
             </div>
           </div>
         </section>

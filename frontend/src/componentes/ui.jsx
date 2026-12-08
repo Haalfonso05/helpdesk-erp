@@ -74,19 +74,3 @@ export function useDebounce(valor, ms = 300) {
   }, [valor, ms]);
   return v;
 }
-
-// Tabla de barras simple para los reportes
-export function Barras({ filas, etiqueta, valor, sufijo = '', max }) {
-  const tope = max || Math.max(1, ...filas.map((f) => f[valor] || 0));
-  return (
-    <div className="barras">
-      {filas.map((f, i) => (
-        <div className="barra-fila" key={i}>
-          <span className="barra-etq">{f[etiqueta]}</span>
-          <span className="barra-pista"><span className="barra" style={{ width: `${((f[valor] || 0) / tope) * 100}%` }} /></span>
-          <span className="barra-val">{f[valor]}{sufijo}</span>
-        </div>
-      ))}
-    </div>
-  );
-}

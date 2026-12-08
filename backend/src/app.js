@@ -1,3 +1,5 @@
+const path = require('node:path');
+const fs = require('node:fs');
 const express = require('express');
 const cors = require('cors');
 const logger = require('./middlewares/logger');
@@ -33,8 +35,18 @@ app.use('/api/articulos', protegidas, require('./routes/articulos'));
 app.use('/api/reportes', protegidas, require('./routes/reportes'));
 app.use('/api/bitacora', protegidas, require('./routes/bitacora'));
 app.use('/api/admin', protegidas, require('./routes/admin'));
+app.use('/api/eventos', protegidas, require('./routes/eventos'));
 
 app.use('/api', (_req, res) => res.status(404).json({ error: 'Ruta no encontrada' }));
+
+// Si existe el frontend compilado (frontend/dist), la misma API lo sirve: todo queda en un solo puerto
+const DIST = process.env.FRONTEND_DIST || path.join(__dirname, '../../frontend/dist');
+if (fs.existsSync(path.join(DIST, 'index.html'))) {
+  app.locals.sirveFrontend = true;
+  app.use(express.static(DIST, { index: false, maxAge: '1h' }));
+  app.get('*', (_req, res) => res.sendFile(path.join(DIST, 'index.html')));
+}
+
 app.use(manejadorErrores);
 
 module.exports = app;

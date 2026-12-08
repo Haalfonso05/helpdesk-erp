@@ -1,0 +1,16 @@
+{
+  "name": "helpdesk-erp",
+  "private": true,
+  "description": "Mesa de Ayuda — Sistema Inteligente de Soporte y Éxito del Cliente (ERP/POS) con MongoDB",
+  "scripts": {
+    "instalar": "npm install && npm --prefix backend install && npm --prefix frontend install",
+    "compilar": "npm --prefix frontend run build",
+    "preparar-bd": "npm --prefix backend run db:setup && npm --prefix backend run seed:demo",
+    "iniciar": "npm --prefix backend start",
+    "test": "npm --prefix backend test",
+    "capturas": "node herramientas/capturas.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.48.0"
+  }
+}

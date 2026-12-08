@@ -203,6 +203,26 @@ const tickets = {
           },
         },
       },
+      // Adjuntos: el resumen va EMBEBIDO y el binario está en GridFS (adjuntos.files / adjuntos.chunks)
+      adjuntos: {
+        bsonType: 'array',
+        maxItems: 10,
+        items: {
+          bsonType: 'object',
+          required: ['_id', 'nombre', 'tipo', 'tamano', 'usuario_id', 'visibilidad', 'fecha'],
+          additionalProperties: false,
+          properties: {
+            _id: oid,
+            nombre: texto(1, 120),
+            tipo: { bsonType: 'string', pattern: '^[a-z]+/[a-z0-9.+-]+$' },
+            tamano: { bsonType: ['int', 'long', 'double'], minimum: 1 },
+            usuario_id: oid,
+            autor: { bsonType: 'string' },
+            visibilidad: enumDe(['publico', 'interno']),
+            fecha: fecha,
+          },
+        },
+      },
       escalamiento: {
         bsonType: 'object',
         properties: { motivo: texto(5, 1000), fecha: fecha, por: oid },

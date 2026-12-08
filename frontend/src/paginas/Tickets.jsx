@@ -4,6 +4,7 @@ import { api, qs } from '../api';
 import { useApp } from '../contexto';
 import { Aviso, Cargando, Estado, Paginador, Prioridad, Sla, Vacio, useDebounce } from '../componentes/ui';
 import { fecha, texto } from '../util';
+import { useRecargaEnVivo } from '../tiempoReal';
 
 export default function Tickets() {
   const { meta, tiene } = useApp();
@@ -15,12 +16,15 @@ export default function Tickets() {
   const [r, setR] = useState(null);
   const [error, setError] = useState(null);
   const q = useDebounce(f.q);
+  const [version, setVersion] = useState(0);
+  // Cuando llega un cambio en vivo de un ticket visible, la lista se vuelve a pedir sola
+  useRecargaEnVivo(() => setVersion((v) => v + 1), (ev) => ev.tipo === 'ticket' || ev.tipo === 'refrescar');
 
   useEffect(() => {
     const extra = vista === 'mios' ? { responsable_id: 'yo' } : vista === 'cola' ? { sin_asignar: 'true' } : {};
     setError(null);
     api(`/tickets${qs({ ...f, q, ...extra, pagina, limite: 15 })}`).then(setR).catch(setError);
-  }, [f.estado, f.modulo, f.prioridad, f.orden, q, vista, pagina]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [f.estado, f.modulo, f.prioridad, f.orden, q, vista, pagina, version]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const set = (k) => (e) => { setPagina(1); setF({ ...f, [k]: e.target.value }); };
 

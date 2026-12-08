@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { api } from '../api';
+import { api, subirArchivo } from '../api';
 import { useApp } from '../contexto';
 import { Aviso, Campo, useDebounce } from '../componentes/ui';
+import { SelectorArchivos } from '../componentes/Adjuntos';
 import { texto } from '../util';
 
 // Dibuja un control según el tipo definido en el catálogo del backend
@@ -42,6 +43,7 @@ export default function NuevoTicket() {
   const [sugerencias, setSugerencias] = useState([]);
   const [error, setError] = useState(null);
   const [enviando, setEnviando] = useState(false);
+  const [archivos, setArchivos] = useState([]);
   const origen = params.get('origen');
 
   useEffect(() => {
@@ -76,7 +78,12 @@ export default function NuevoTicket() {
     setError(null);
     try {
       const t = await api('/tickets', { method: 'POST', body: { ...f, detalle, cliente_id: esAdmin ? clienteId : undefined, ticket_origen_id: origen || undefined } });
-      nav(`/tickets/${t._id}`, { state: { creado: true } });
+      // Los archivos se suben después de crear el ticket (cada uno queda en GridFS)
+      const fallos = [];
+      for (const a of archivos) {
+        try { await subirArchivo(`/tickets/${t._id}/adjuntos`, a); } catch { fallos.push(a.name); }
+      }
+      nav(`/tickets/${t._id}`, { state: { creado: true, adjuntos: archivos.length - fallos.length, fallos } });
     } catch (err) {
       setError(err);
     } finally {
@@ -144,6 +151,12 @@ export default function NuevoTicket() {
               </div>
             </fieldset>
           )}
+
+          <div className="campo">
+            <span className="campo-etq">Archivos adjuntos (opcional)</span>
+            <SelectorArchivos archivos={archivos} onCambio={setArchivos} meta={meta} deshabilitado={enviando} />
+            <small className="tenue">Una captura del error o el log ayuda a resolverlo más rápido.</small>
+          </div>
 
           <button className="btn" disabled={enviando || !!bloqueo}>{enviando ? 'Enviando…' : 'Crear ticket'}</button>
         </form>

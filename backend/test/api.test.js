@@ -32,10 +32,16 @@ async function api(metodo, ruta, { token, body, headers = {} } = {}) {
 const login = async (correo, password = PASS) => (await api('POST', '/auth/login', { body: { correo, password } })).datos.token;
 
 before(async () => {
-  execFileSync('node', [path.join(__dirname, '../src/db/seed.js'), '--demo', '--reset'], { env: process.env, stdio: 'ignore' });
+  try {
+    execFileSync('node', [path.join(__dirname, '../src/db/seed.js'), '--demo', '--reset'], { env: process.env, encoding: 'utf8', stdio: 'pipe' });
+  } catch (e) {
+    // Se muestra la salida del seed para saber por qué falló (conexión, IP en Atlas, validador…)
+    throw new Error(`No se pudo preparar la base de pruebas ${process.env.MONGO_DB}:\n${e.stdout || ''}${e.stderr || ''}`);
+  }
   const db = require('../src/config/db');
   cerrarDB = db.cerrarDB;
   await db.conectarDB();
+  await require('../src/services/tiempoReal').iniciarTiempoReal();
   const app = require('../src/app');
   servidor = app.listen(0);
   base = `http://127.0.0.1:${servidor.address().port}/api`;
@@ -48,6 +54,7 @@ before(async () => {
 });
 
 after(async () => {
+  await require('../src/services/tiempoReal').detenerTiempoReal();
   servidor?.close();
   await cerrarDB?.();
 });
@@ -279,4 +286,105 @@ test('tareas programadas se ejecutan', async () => {
   const r = await api('POST', '/admin/tareas', { token: T.admin });
   assert.equal(r.status, 200);
   assert.ok('ticketsCerrados' in r.datos);
+});
+
+// ─────────────────────────── Mejoras de la versión final ───────────────────────────
+
+const subirAdjunto = (token, ticketId, nombre, buffer, query = '') =>
+  fetch(`${base}/tickets/${ticketId}/adjuntos${query}`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/octet-stream', 'X-Nombre-Archivo': encodeURIComponent(nombre) },
+    body: buffer,
+  }).then(async (r) => ({ status: r.status, datos: await r.json().catch(() => null) }));
+
+test('adjuntos con GridFS: subir, descargar íntegro, validar tipo y tamaño, visibilidad interna y eliminar', async () => {
+  const { ObjectId } = require('mongodb');
+  const { col } = require('../src/config/db');
+  const { capturaErrorPos } = require('../src/db/archivosDemo');
+  const t = (await api('POST', '/tickets', { token: T.maria, body: ticketValido })).datos;
+  const png = capturaErrorPos();
+
+  const r1 = await subirAdjunto(T.maria, t._id, 'captura del error.png', png);
+  assert.equal(r1.status, 201);
+  assert.equal(r1.datos.tipo, 'image/png');
+  assert.equal(r1.datos.tamano, png.length);
+
+  // La descarga sale de GridFS idéntica, byte por byte
+  const d = await fetch(`${base}/tickets/${t._id}/adjuntos/${r1.datos._id}`, { headers: { Authorization: `Bearer ${T.maria}` } });
+  assert.equal(d.status, 200);
+  assert.equal(d.headers.get('content-type'), 'image/png');
+  assert.ok(Buffer.from(await d.arrayBuffer()).equals(png));
+  const archivo = await col('adjuntos.files').findOne({ _id: new ObjectId(r1.datos._id) });
+  assert.equal(archivo.metadata.codigo, t.codigo);
+  assert.ok((await col('adjuntos.chunks').countDocuments({ files_id: archivo._id })) >= 1);
+
+  assert.equal((await subirAdjunto(T.maria, t._id, 'falso.png', Buffer.from('no soy una imagen'))).status, 415, 'contenido que no es PNG');
+  assert.equal((await subirAdjunto(T.maria, t._id, 'programa.exe', Buffer.from('MZ'))).status, 415, 'extensión no permitida');
+  assert.equal((await subirAdjunto(T.maria, t._id, 'grande.txt', Buffer.alloc(6 * 1024 * 1024, 65))).status, 413, 'más de 5 MB');
+  assert.equal((await subirAdjunto(T.maria, t._id, 'nota.txt', Buffer.from('x'), '?visibilidad=interno')).status, 403, 'el cliente no sube internos');
+  assert.equal((await subirAdjunto(T.diego, t._id, 'x.txt', Buffer.from('x'))).status, 403, 'el auditor es de solo lectura');
+
+  // Laura (soporte de Ventas Online) sube una nota interna: el cliente no la ve ni puede descargarla
+  const r2 = await subirAdjunto(T.laura, t._id, 'diagnostico.txt', Buffer.from('solo para el equipo'), '?visibilidad=interno');
+  assert.equal(r2.status, 201);
+  assert.deepEqual((await api('GET', `/tickets/${t._id}`, { token: T.maria })).datos.adjuntos.map((a) => a.nombre), ['captura del error.png']);
+  assert.equal((await fetch(`${base}/tickets/${t._id}/adjuntos/${r2.datos._id}`, { headers: { Authorization: `Bearer ${T.maria}` } })).status, 404);
+  assert.equal((await api('GET', `/tickets/${t._id}`, { token: T.diego })).datos.adjuntos.length, 2, 'el auditor ve todo');
+
+  // Solo quien lo subió (o un admin) lo borra, y se borra también de GridFS
+  assert.equal((await api('DELETE', `/tickets/${t._id}/adjuntos/${r1.datos._id}`, { token: T.laura })).status, 403);
+  assert.equal((await api('DELETE', `/tickets/${t._id}/adjuntos/${r1.datos._id}`, { token: T.maria })).status, 200);
+  assert.equal(await col('adjuntos.files').countDocuments({ _id: archivo._id }), 0);
+  assert.equal(await col('adjuntos.chunks').countDocuments({ files_id: archivo._id }), 0);
+
+  const b = await api('GET', '/bitacora?accion=subir_adjunto,eliminar_adjunto&limite=10', { token: T.admin });
+  assert.ok(b.datos.datos.length >= 3);
+});
+
+// Lee eventos SSE hasta que uno cumpla la condición (o se acabe el tiempo)
+async function esperarEvento(lector, condicion, ms = 10000) {
+  const dec = new TextDecoder();
+  let resto = '';
+  const limite = Date.now() + ms;
+  while (Date.now() < limite) {
+    const pausa = new Promise((r) => setTimeout(() => r({ timeout: true }), Math.max(1, limite - Date.now())));
+    const r = await Promise.race([lector.read(), pausa]);
+    if (r.timeout || r.done) break;
+    resto += dec.decode(r.value, { stream: true });
+    const bloques = resto.split('\n\n');
+    resto = bloques.pop();
+    for (const b of bloques) {
+      const tipo = b.match(/^event: (.+)$/m)?.[1];
+      const datos = b.match(/^data: (.+)$/m)?.[1];
+      if (tipo && datos && condicion(tipo, JSON.parse(datos))) return { tipo, datos: JSON.parse(datos) };
+    }
+  }
+  return null;
+}
+
+test('tiempo real: el Change Stream avisa por SSE al agente de la especialidad y no a otras empresas', async () => {
+  const abrir = async (token) => {
+    const ctrl = new AbortController();
+    const r = await fetch(`${base}/eventos`, { headers: { Authorization: `Bearer ${token}` }, signal: ctrl.signal });
+    return { r, lector: r.body.getReader(), cerrar: () => ctrl.abort() };
+  };
+  const laura = await abrir(T.laura);
+  const natalia = await abrir(T.natalia);
+  try {
+    assert.equal(laura.r.status, 200);
+    assert.match(laura.r.headers.get('content-type'), /text\/event-stream/);
+    const inicial = await esperarEvento(laura.lector, (tipo) => tipo === 'estado');
+    assert.equal(inicial?.datos.disponible, true, 'el Change Stream debe estar activo (MongoDB como replica set)');
+
+    const t = (await api('POST', '/tickets', { token: T.maria, body: { ...ticketValido, asunto: 'Prueba de tiempo real' } })).datos;
+    const ev = await esperarEvento(laura.lector, (tipo, d) => tipo === 'ticket' && d.ticket?.codigo === t.codigo);
+    assert.ok(ev, 'Laura debía recibir el ticket nuevo en vivo');
+    assert.equal(ev.datos.accion, 'creado');
+
+    const otro = await esperarEvento(natalia.lector, (tipo, d) => tipo === 'ticket' && d.ticket?.codigo === t.codigo, 2500);
+    assert.equal(otro, null, 'un cliente de otra empresa no recibe nada');
+  } finally {
+    laura.cerrar();
+    natalia.cerrar();
+  }
 });

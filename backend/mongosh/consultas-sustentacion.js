@@ -81,3 +81,31 @@ try {
   s.abortTransaction(); // ← cambie por s.commitTransaction() para confirmar; abort demuestra el rollback
 } catch (e) { s.abortTransaction(); throw e; } finally { s.endSession(); }
 db.clientes.findOne({ nit: '900123456-1' }, { 'membresia.estado': 1 }); // sigue igual porque se abortó
+
+// ───────────────────────── Versión final ─────────────────────────
+
+// 8) GridFS: los adjuntos viven en dos colecciones
+db.adjuntos.files.find({}, { filename: 1, length: 1, chunkSize: 1, 'metadata.codigo': 1, 'metadata.tipo': 1, 'metadata.visibilidad': 1 }).limit(5);
+db.adjuntos.chunks.countDocuments(); // un documento por cada trozo de 255 KB
+db.adjuntos.chunks.getIndexes(); // { files_id: 1, n: 1 } único (lo crea GridFS)
+// Adjuntos por ticket (el resumen va embebido en el ticket)
+db.tickets.find({ 'adjuntos.0': { $exists: true } }, { codigo: 1, 'adjuntos.nombre': 1, 'adjuntos.visibilidad': 1 }).limit(5);
+// Espacio usado por tipo de archivo
+db.adjuntos.files.aggregate([
+  { $group: { _id: '$metadata.tipo', archivos: { $sum: 1 }, bytes: { $sum: '$length' } } },
+  { $sort: { bytes: -1 } },
+]);
+// Integridad: cada archivo debe tener todos sus trozos ($lookup files → chunks)
+db.adjuntos.files.aggregate([
+  { $lookup: { from: 'adjuntos.chunks', localField: '_id', foreignField: 'files_id', as: 'trozos', pipeline: [{ $project: { n: 1 } }] } },
+  { $project: { filename: 1, esperados: { $ceil: { $divide: ['$length', '$chunkSize'] } }, encontrados: { $size: '$trozos' } } },
+  { $match: { $expr: { $ne: ['$esperados', '$encontrados'] } } }, // vacío = todo bien
+]);
+
+// 9) Change Streams (tiempo real). Requiere replica set. Deje esto corriendo y cambie un ticket
+//    desde la aplicación: el evento aparece aquí con el documento completo (Ctrl+C para salir).
+const cs = db.tickets.watch([{ $match: { operationType: { $in: ['insert', 'update'] } } }], { fullDocument: 'updateLookup' });
+while (!cs.isClosed()) {
+  const e = cs.tryNext();
+  if (e) printjson({ operacion: e.operationType, codigo: e.fullDocument?.codigo, estado: e.fullDocument?.estado, cambios: Object.keys(e.updateDescription?.updatedFields || {}) });
+}

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { NavLink, Outlet } from 'react-router-dom';
 import { useApp } from '../contexto';
 import { texto } from '../util';
+import { AvisosEnVivo, IndicadorVivo } from './EnVivo';
 
 export default function Layout() {
   const { yo, roles, tiene, salir, contexto, setContexto } = useApp();
@@ -35,6 +36,7 @@ export default function Layout() {
           ))}
         </nav>
         <div className="quien">
+          <IndicadorVivo />
           <NavLink to="/perfil" className="quien-nombre">{u.nombre}</NavLink>
           <span className="quien-roles">{u.roles.map(texto).join(' + ')}</span>
           {esAuditorMulti && (
@@ -53,6 +55,7 @@ export default function Layout() {
         {contexto === 'auditoria' && <div className="aviso aviso-alerta">Está actuando en contexto de auditoría: todo es de solo lectura.</div>}
         <Outlet />
       </main>
+      <AvisosEnVivo />
     </div>
   );
 }

@@ -3,10 +3,13 @@
  *   npm run seed            → crea el Administrador inicial desde el .env (RQF-04). Idempotente.
  *   npm run seed:demo       → además carga datos de demostración (empresas, usuarios, tickets, artículos…)
  *   npm run seed:demo -- --reset  → borra los datos (no los validadores ni índices) y vuelve a sembrar
+ *   npm run seed:adjuntos   → agrega adjuntos de ejemplo (GridFS) a una base que ya tiene la demo, sin borrar nada
  */
 require('dotenv').config();
 const bcrypt = require('bcryptjs');
-const { ObjectId } = require('mongodb');
+const { ObjectId, GridFSBucket } = require('mongodb');
+const crypto = require('node:crypto');
+const { POR_MODULO, notaDiagnostico } = require('./archivosDemo');
 const { conectarDB, cerrarDB } = require('../config/db');
 const { prepararBaseDeDatos } = require('./setup');
 const C = require('../config/catalogo');
@@ -343,7 +346,9 @@ async function sembrarDemo(db, admin) {
     if (estado === 'cerrado' && azar() < 0.7) ticket.calificacion = { puntaje: entre(3, 5), fecha: fechaCierre, ...(azar() < 0.4 ? { comentario: '¡Muy buena atención!' } : {}) };
     tickets.push(ticket);
   }
-  await db.collection('tickets').insertMany(tickets);
+  const { insertedIds } = await db.collection('tickets').insertMany(tickets);
+  tickets.forEach((t, i) => { t._id = insertedIds[i]; });
+  const nAdjuntos = await sembrarAdjuntos(db, tickets);
   await db.collection('contadores').updateOne({ _id: 'tickets' }, { $set: { valor: tickets.length } }, { upsert: true });
   for (const [id, n] of Object.entries(usadosArticulo)) {
     await db.collection('articulos').updateOne({ _id: new ObjectId(id) }, { $set: { resoluciones: n } });
@@ -351,11 +356,44 @@ async function sembrarDemo(db, admin) {
 
   await db.collection('bitacora').insertOne({ fecha: new Date(), usuario_id: null, correo: 'sistema', rol: 'sistema', accion: 'seed_demo', entidad: 'sistema', documento_id: null, antes: null, despues: { empresas: empresas.length, usuarios: personal.length + clientes.length, tickets: tickets.length, articulos: articulos.length }, ip: null, resultado: 'exito' });
 
-  console.log(`Demo: ${empresas.length} empresas, ${personal.length + clientes.length} usuarios, ${tickets.length} tickets, ${articulos.length} artículos`);
+  console.log(`Demo: ${empresas.length} empresas, ${personal.length + clientes.length} usuarios, ${tickets.length} tickets, ${articulos.length} artículos, ${nAdjuntos} adjuntos en GridFS`);
   console.log(`\nContraseña de todos los usuarios demo: ${DEMO_PASSWORD}`);
   console.log('   Soporte:   laura.soporte@helpdesk.local · andres.soporte@helpdesk.local · camila.soporte@helpdesk.local');
   console.log('   Soporte+Auditor: sofia.soporte@helpdesk.local   Auditor: diego.auditor@helpdesk.local');
   console.log('   Clientes:  maria@comercialandina.co (contacto principal, premium) · carlos@laespiga.co · natalia@distrinorte.co (membresía suspendida) · esteban@textilesocana.co (en gracia)');
+}
+
+/**
+ * Adjuntos de demostración: el binario va a GridFS (adjuntos.files + adjuntos.chunks)
+ * y el resumen se embebe en el ticket, igual que cuando se suben desde la aplicación.
+ */
+async function sembrarAdjuntos(db, tickets) {
+  const bucket = new GridFSBucket(db, { bucketName: 'adjuntos' });
+  const subir = (t, archivo, usuarioId, autor, visibilidad, fecha) => new Promise((resolve, reject) => {
+    const _id = new ObjectId();
+    const sha256 = crypto.createHash('sha256').update(archivo.buffer).digest('hex');
+    const flujo = bucket.openUploadStreamWithId(_id, archivo.nombre, {
+      metadata: { ticket_id: t._id, codigo: t.codigo, usuario_id: usuarioId, tipo: archivo.tipo, visibilidad, sha256 },
+    });
+    flujo.once('finish', () => resolve({ _id, nombre: archivo.nombre, tipo: archivo.tipo, tamano: archivo.buffer.length, usuario_id: usuarioId, autor, visibilidad, fecha }));
+    flujo.once('error', reject);
+    flujo.end(archivo.buffer);
+  });
+
+  const usuarios = await db.collection('usuarios').find({}, { projection: { nombre: 1 } }).toArray();
+  const nombre = (id) => usuarios.find((u) => String(u._id) === String(id))?.nombre || 'Usuario';
+  let total = 0;
+  for (const [i, t] of tickets.entries()) {
+    if (i % 4 !== 0) continue; // uno de cada cuatro tickets trae un archivo del cliente
+    const lista = [await subir(t, POR_MODULO[t.modulo](), t.usuario_id, nombre(t.usuario_id), 'publico', new Date(t.fecha_creacion.getTime() + 60e3))];
+    if (t.responsable_id && i % 8 === 0) {
+      const fecha = t.historial_estados[1]?.fecha || t.fecha_creacion;
+      lista.push(await subir(t, { nombre: 'diagnostico-interno.txt', tipo: 'text/plain', buffer: notaDiagnostico() }, t.responsable_id, nombre(t.responsable_id), 'interno', fecha));
+    }
+    await db.collection('tickets').updateOne({ _id: t._id }, { $set: { adjuntos: lista } });
+    total += lista.length;
+  }
+  return total;
 }
 
 async function main() {
@@ -365,11 +403,22 @@ async function main() {
   const reset = process.argv.includes('--reset');
 
   if (reset) {
-    for (const c of ['usuarios', 'clientes', 'pagos', 'tickets', 'articulos', 'bitacora', 'notificaciones', 'tokens', 'contadores']) {
+    for (const c of ['usuarios', 'clientes', 'pagos', 'tickets', 'articulos', 'bitacora', 'notificaciones', 'tokens', 'contadores', 'adjuntos.files', 'adjuntos.chunks']) {
       await db.collection(c).deleteMany({});
     }
     console.log('Datos borrados (validadores e índices intactos)');
   }
+  // Solo agrega los adjuntos de ejemplo a una base que ya tenía la demo (no borra nada)
+  if (process.argv.includes('--adjuntos')) {
+    if (await db.collection('adjuntos.files').countDocuments()) {
+      console.log('Ya hay adjuntos en GridFS; no se agregan más.');
+    } else {
+      const tickets = await db.collection('tickets').find({ 'adjuntos.0': { $exists: false } }).sort({ codigo: 1 }).toArray();
+      console.log(`Adjuntos de ejemplo agregados en GridFS: ${await sembrarAdjuntos(db, tickets)}`);
+    }
+    return;
+  }
+
   const admin = await crearAdminInicial(db);
   if (demo) {
     if (await db.collection('clientes').countDocuments()) {

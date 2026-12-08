@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { api, descargar, qs } from '../api';
 import { useApp } from '../contexto';
-import { Aviso, Barras, Cargando } from '../componentes/ui';
+import { Aviso, Cargando } from '../componentes/ui';
+import { BarraSegmentada, BarrasApiladasH, BarrasH, Columnas } from '../componentes/graficas';
 import { texto } from '../util';
 
 const REPORTES = [
@@ -12,6 +13,48 @@ const REPORTES = [
   { clave: 'tasaReapertura', titulo: 'Tasa de reapertura', columnas: ['resueltos', 'reabiertos', 'tasa'] },
   { clave: 'efectividadArticulos', titulo: 'Efectividad de los artículos', etiqueta: 'titulo', valor: 'tickets_resueltos', columnas: ['titulo', 'tickets_resueltos', 'votos_utiles', 'votos_no_utiles', 'utilidad'], global: true },
 ];
+
+// Cada reporte con la forma de gráfica que mejor cuenta su dato
+function Grafica({ clave, datos }) {
+  switch (clave) {
+    case 'modulosIncidencias':
+      return (
+        <BarrasApiladasH
+          series={[{ nombre: 'Abiertos', clase: 'serie-1' }, { nombre: 'Cerrados o resueltos', clase: 'serie-2' }]}
+          filas={datos.map((d) => ({ etiqueta: d.nombre, partes: [d.abiertos, d.total - d.abiertos], rotulo: d.total }))}
+        />
+      );
+    case 'tiempoPorAgente':
+      return <BarrasH filas={datos.map((d) => ({ etiqueta: d.agente, valor: d.horas_promedio, detalle: `${d.tickets} tickets resueltos` }))} sufijo=" h" />;
+    case 'tiempoPorPlan':
+      return <Columnas titulo="Horas promedio de resolución por plan" alto={200} sufijo=" h" filas={datos.map((d) => ({ etiqueta: texto(d.plan), titulo: `Plan ${d.plan} (${d.tickets} tickets)`, valor: d.horas_promedio }))} />;
+    case 'cumplimientoSla': {
+      const orden = ['critica', 'alta', 'media', 'baja'];
+      return (
+        <BarrasApiladasH
+          porcentual
+          series={[{ nombre: 'Cumplidos', clase: 'serie-1' }, { nombre: 'Incumplidos', clase: 'serie-2' }]}
+          filas={[...datos].sort((a, b) => orden.indexOf(a.prioridad) - orden.indexOf(b.prioridad))
+            .map((d) => ({ etiqueta: `Prioridad ${texto(d.prioridad).toLowerCase()}`, partes: [d.cumplidos, d.incumplidos], rotulo: `${d.porcentaje.toLocaleString('es-CO')} %` }))}
+        />
+      );
+    }
+    case 'tasaReapertura': {
+      const d = datos[0];
+      return (
+        <div className="pila-chica">
+          <p className="cifra-sola cifra-hero"><strong>{d.tasa.toLocaleString('es-CO')} %</strong></p>
+          <p className="tenue">de los tickets resueltos se reabrió ({d.reabiertos} de {d.resueltos})</p>
+          <BarraSegmentada partes={[{ nombre: 'Se mantuvieron resueltos', valor: d.resueltos - d.reabiertos, clase: 'serie-1' }, { nombre: 'Reabiertos', valor: d.reabiertos, clase: 'serie-2' }]} />
+        </div>
+      );
+    }
+    case 'efectividadArticulos':
+      return <BarrasH decimales={0} filas={datos.filter((d) => d.tickets_resueltos > 0).map((d) => ({ etiqueta: d.titulo, valor: d.tickets_resueltos, detalle: `${d.utilidad} % útil` }))} />;
+    default:
+      return null;
+  }
+}
 
 function Reporte({ def, filtros }) {
   const [r, setR] = useState(null);
@@ -35,11 +78,7 @@ function Reporte({ def, filtros }) {
       <Aviso error={error} />
       {!r ? (!error && <Cargando />) : r.datos.length === 0 ? <p className="tenue">Sin datos en este rango.</p> : (
         <>
-          {def.clave === 'tasaReapertura' ? (
-            <p className="cifra-sola"><strong>{r.datos[0].tasa} %</strong> de los tickets resueltos se reabrió ({r.datos[0].reabiertos} de {r.datos[0].resueltos})</p>
-          ) : (
-            <Barras filas={r.datos.map((d) => ({ ...d, plan: texto(d.plan), prioridad: texto(d.prioridad) }))} etiqueta={def.etiqueta} valor={def.valor} sufijo={def.sufijo} max={def.max} />
-          )}
+          <Grafica clave={def.clave} datos={r.datos} />
           <details>
             <summary>Ver tabla</summary>
             <div className="tabla-envoltura">

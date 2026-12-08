@@ -49,6 +49,9 @@ function manejadorErrores(err, req, res, _next) {
   if (err.code === 11000) {
     return res.status(409).json({ error: 'Valor duplicado', campo: Object.keys(err.keyValue || err.keyPattern || {}) });
   }
+  if (err.type === 'entity.too.large') {
+    return res.status(413).json({ error: 'El archivo o la petición supera el tamaño máximo permitido' });
+  }
   if (err.type === 'entity.parse.failed') {
     return res.status(400).json({ error: 'El cuerpo de la petición no es JSON válido' });
   }
