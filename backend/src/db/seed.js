@@ -270,7 +270,8 @@ async function sembrarDemo(db, admin) {
     const hist = [{ de: null, a: 'nuevo', fecha: creado, usuario_id: usuario._id }];
     let t = creado.getTime();
     const paso = (de, a, horas, quien, nota) => {
-      t += horas * HORA;
+      // Ningún paso del historial puede quedar en el futuro (tickets creados hace poco)
+      t = Math.min(t + horas * HORA, ahora - 5 * 60000);
       hist.push({ de, a, fecha: new Date(t), usuario_id: quien, ...(nota ? { nota } : {}) });
     };
     let fechaResolucion = null;

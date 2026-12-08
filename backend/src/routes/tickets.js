@@ -210,7 +210,8 @@ async function transicionar(req, t, nuevo, { nota, setExtra = {}, incExtra } = {
   // RQF-25: el tiempo en "en_espera_cliente" no cuenta para el SLA
   if (nuevo === 'en_espera_cliente') set['sla.pausado_desde'] = ahora;
   if (t.estado === 'en_espera_cliente' && t.sla.pausado_desde) {
-    const pausaMs = ahora - new Date(t.sla.pausado_desde);
+    // Nunca negativa (p. ej. si el reloj del servidor y la fecha guardada no coinciden)
+    const pausaMs = Math.max(0, ahora - new Date(t.sla.pausado_desde));
     set['sla.pausado_desde'] = null;
     set['sla.vence_respuesta'] = new Date(new Date(t.sla.vence_respuesta).getTime() + pausaMs);
     set['sla.vence_resolucion'] = new Date(new Date(t.sla.vence_resolucion).getTime() + pausaMs);
